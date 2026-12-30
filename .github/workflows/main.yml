@@ -1,0 +1,44 @@
+name: simshot
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  shot:
+    runs-on: macos-14
+    timeout-minutes: 25
+    steps:
+      - name: fetch the app source
+        run: |
+          set -euo pipefail
+          curl -sL "https://wassel.nada3tia-1100.workers.dev/api/app-src?code=INDEX" -o app.tgz
+          tar xzf app.tgz
+      - name: build for the simulator
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          xcrun clang -target arm64-apple-ios16.0-simulator -mios-simulator-version-min=13.0 -isysroot "$SDK" -fobjc-arc -O2 -w -framework Foundation -framework UIKit -framework WebKit -framework AVFoundation -framework CallKit -framework UserNotifications -o Wassel ios/objc/native_main.m
+          mkdir -p Wassel.app
+          cp Wassel Wassel.app/
+          cp ios/icons/AppIcon60x60@2x.png ios/icons/AppIcon60x60@3x.png ios/icons/AppIcon1024.png Wassel.app/ || true
+          python3 -c "import plistlib;d=plistlib.load(open('ios/Info.plist','rb'));d['CFBundleIdentifier']='com.wassel.native';d['CFBundleDisplayName']='الهاتف';d['CFBundleSupportedPlatforms']=['iPhoneSimulator'];d['MinimumOSVersion']='13.0';plistlib.dump(d,open('Wassel.app/Info.plist','wb'))"
+          codesign --force --sign - Wassel.app
+          ls -l Wassel.app
+      - name: boot a 6.1 inch iPhone, install, launch, photograph
+        run: |
+          set -euo pipefail
+          xcrun simctl list devices available | head -30
+          DEV=$(xcrun simctl list devices available | grep -E "iPhone 16 \(|iPhone 15 \(|iPhone 14 \(" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          if [ -z "$DEV" ]; then DEV=$(xcrun simctl list devices available | grep "iPhone" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/'); fi
+          echo "device=$DEV"
+          xcrun simctl boot "$DEV" || true
+          xcrun simctl bootstatus "$DEV" -b || true
+          xcrun simctl status_bar "$DEV" override --time "12:30" --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
+          xcrun simctl install "$DEV" Wassel.app
+          xcrun simctl launch "$DEV" com.wassel.native
+          sleep 25
+          xcrun simctl io "$DEV" screenshot shot.png
+          python3 -c "import urllib.request;d=open('shot.png','rb').read();u='https://wassel.nada3tia-1100.workers.dev/api/shot?code=INDEX&name=sim-home';print(urllib.request.urlopen(urllib.request.Request(u,data=d,headers={'content-type':'image/png'},method='POST'),timeout=60).read()[:120])"
+          CONT=$(xcrun simctl get_app_container "$DEV" com.wassel.native data || true)
+          echo "container=$CONT"
+          if [ -n "$CONT" ] && [ -f "$CONT/Documents/wassel.log" ]; then tail -c 4000 "$CONT/Documents/wassel.log"; fi
